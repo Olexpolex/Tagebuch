@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Tagebuch">
 <meta name="theme-color" content="#FBF8F2">
-  <link rel="apple-touch-icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
 <title>Tagebuch</title>
 <style>
   @import url('https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&family=Inter:wght@400;500;600&display=swap');
@@ -47,9 +47,9 @@
     margin:0;
     letter-spacing: -0.01em;
   }
-  header .right{ display:flex; align-items:center; gap:10px; }
-  header .today{ font-size: 13px; color: var(--ink-soft); }
-  #lockBtn{
+  header .right{ display:flex; align-items:center; gap:8px; }
+  header .today{ font-size: 13px; color: var(--ink-soft); margin-right:2px; }
+  .icon-btn{
     width:32px; height:32px; border-radius:50%;
     border:1px solid var(--paper-line); background:#fff;
     font-size:14px; cursor:pointer;
@@ -139,7 +139,7 @@
   #status{
     position:fixed; bottom: 18px; left:50%; transform: translateX(-50%);
     background: var(--ink); color:var(--paper); padding:8px 16px; border-radius: 20px; font-size:13px;
-    opacity:0; transition: opacity 0.25s ease; pointer-events:none;
+    opacity:0; transition: opacity 0.25s ease; pointer-events:none; max-width: 85vw; text-align:center;
   }
   #status.show{ opacity:0.92; }
 
@@ -187,7 +187,9 @@
     <h1>Tagebuch</h1>
     <div class="right">
       <div class="today" id="todayLabel"></div>
-      <button id="lockBtn" title="Sperren">🔒</button>
+      <button class="icon-btn" id="exportBtn" title="Exportieren">📤</button>
+      <button class="icon-btn" id="importBtn" title="Importieren">📥</button>
+      <button class="icon-btn" id="lockBtn" title="Sperren">🔒</button>
     </div>
   </header>
 
@@ -225,6 +227,7 @@
 
 <div id="status"></div>
 <div id="lightbox"><img id="lightboxImg" src=""></div>
+<input type="file" id="importInput" accept="application/json,.json" style="display:none;">
 
 <script>
   // ================= Crypto helpers =================
@@ -233,11 +236,10 @@
   const ENTRIES_PREFIX = 'tagebuch_entries_v3_';
   const ACTIVE_KEY = 'tagebuch_active_v2';
 
-  // legacy unencrypted keys (for one-time migration)
   const OLD_JOURNALS_KEY = 'tagebuch_journals_v2';
   const OLD_ENTRIES_PREFIX = 'tagebuch_entries_v2_';
 
-  let cryptoKey = null; // in-memory only, never persisted
+  let cryptoKey = null;
 
   function b64encode(bytes){
     let bin = '';
@@ -299,8 +301,10 @@
       <input type="password" id="pw2" placeholder="Passwort wiederholen">
       <button id="setupBtn">Tagebuch schützen</button>
       <div class="lock-error" id="lockError"></div>
+      <div class="lock-reset"><a id="importFromSetup">Stattdessen eine Sicherung importieren</a></div>
     `;
     document.getElementById('setupBtn').addEventListener('click', doSetup);
+    document.getElementById('importFromSetup').addEventListener('click', () => document.getElementById('importInput').click());
   }
 
   function showUnlockScreen(){
@@ -397,12 +401,10 @@
         await encryptAndStore(ENTRIES_PREFIX + i, entriesToUse);
       }
 
-      // remove old plaintext copies so they don't linger unencrypted
       Object.keys(localStorage).forEach(k => {
         if(k === OLD_JOURNALS_KEY || k.startsWith(OLD_ENTRIES_PREFIX)) localStorage.removeItem(k);
       });
     } catch(e){
-      // no old data or migration failed silently — fresh journals will be created on demand
       await encryptAndStore(JOURNALS_KEY, ['Tagebuch 1', 'Tagebuch 2', 'Tagebuch 3']);
     }
   }
@@ -424,6 +426,61 @@
     lockScreen.classList.remove('hidden');
     showUnlockScreen();
   }
+
+  // ================= Export / Import (works before or after unlock) =================
+  function exportData(){
+    const data = {};
+    Object.keys(localStorage).forEach(k => {
+      if(k.startsWith('tagebuch_')) data[k] = localStorage.getItem(k);
+    });
+    if(Object.keys(data).length === 0){
+      showStatus('Nichts zu exportieren.');
+      return;
+    }
+    const blob = new Blob([JSON.stringify(data)], {type:'application/json'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const stamp = new Date().toISOString().slice(0,10);
+    a.href = url;
+    a.download = `tagebuch-sicherung-${stamp}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    showStatus('Sicherung exportiert');
+  }
+
+  function importDataFile(file){
+    if(!file) return;
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      let data;
+      try{ data = JSON.parse(e.target.result); }
+      catch(err){ alert('Diese Datei sieht nicht wie eine gültige Sicherung aus.'); return; }
+
+      const keys = Object.keys(data).filter(k => k.startsWith('tagebuch_'));
+      if(keys.length === 0 || !data[CRYPTO_META_KEY]){
+        alert('Diese Datei sieht nicht wie eine gültige Tagebuch-Sicherung aus.');
+        return;
+      }
+      if(!confirm('Die aktuellen Daten auf diesem Gerät werden durch die importierte Sicherung ersetzt. Fortfahren?')) return;
+
+      Object.keys(localStorage).forEach(k => {
+        if(k.startsWith('tagebuch_')) localStorage.removeItem(k);
+      });
+      keys.forEach(k => localStorage.setItem(k, data[k]));
+
+      alert('Sicherung importiert. Die App startet neu — bitte das zugehörige Passwort eingeben.');
+      location.reload();
+    };
+    reader.readAsText(file);
+  }
+
+  document.getElementById('importInput').addEventListener('change', (e) => {
+    const file = e.target.files[0];
+    importDataFile(file);
+    e.target.value = '';
+  });
 
   // Boot: decide setup vs unlock
   if(hasCryptoMeta()){
@@ -450,6 +507,8 @@
   const lightboxImg = document.getElementById('lightboxImg');
   const tabsEl = document.getElementById('tabs');
   const lockBtn = document.getElementById('lockBtn');
+  const exportBtn = document.getElementById('exportBtn');
+  const importBtn = document.getElementById('importBtn');
 
   let journals = ['Tagebuch 1', 'Tagebuch 2', 'Tagebuch 3'];
   let activeJournal = 0;
@@ -463,6 +522,11 @@
   const shortFmt = new Intl.DateTimeFormat('de-DE', { day:'2-digit', month:'2-digit', year:'numeric' });
 
   lockBtn.addEventListener('click', relock);
+  exportBtn.addEventListener('click', exportData);
+  importBtn.addEventListener('click', () => {
+    if(!confirm('Import ersetzt ALLE Daten auf diesem Gerät durch die Sicherungsdatei. Fortfahren?')) return;
+    document.getElementById('importInput').click();
+  });
 
   async function initAppAfterUnlock(){
     todayLabel.textContent = shortFmt.format(new Date());
@@ -645,7 +709,7 @@
   function showStatus(msg){
     statusEl.textContent = msg;
     statusEl.classList.add('show');
-    setTimeout(() => statusEl.classList.remove('show'), 1600);
+    setTimeout(() => statusEl.classList.remove('show'), 1800);
   }
 
   function highlight(text, q){
